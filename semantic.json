@@ -1,0 +1,131 @@
+{
+  "object_type": [
+    {
+      "metadata": {
+        "name": "销售订单",
+        "description": "记录客户订购商品信息的业务单据，主要包括客户信息，订购日期，送货地址",
+        "aliases": "订单\n客户PO"
+      },
+      "semantic_info": [
+        {
+          "properties": {
+            "propertyen": "order_number",
+            "propertycn": "销售订单号",
+            "datatype": "String",
+            "propertystatus": "active"
+          }
+        },
+        {
+          "properties": {
+            "propertyen": "customer_code",
+            "propertycn": "客户编码",
+            "datatype": "String",
+            "propertystatus": "active"
+          }
+        },
+        {
+          "properties": {
+            "propertyen": "customer_name",
+            "propertycn": "客户名称",
+            "datatype": "String",
+            "propertystatus": "active"
+          }
+        },
+        {
+          "properties": {
+            "propertyen": "order_date",
+            "propertycn": "订购日期",
+            "datatype": "String",
+            "propertystatus": "active"
+          }
+        },
+        {
+          "properties": {
+            "propertyen": "sku_code",
+            "propertycn": "商品编码",
+            "datatype": "String",
+            "propertystatus": "active"
+          }
+        }
+      ]
+    },
+    {
+      "metadata": {
+        "name": "库存",
+        "description": "记录商品库存数量的数据，主要包括商品编码，商品数据量",
+        "aliases": ""
+      },
+      "semantic_info": [
+        {
+          "properties": {
+            "propertyen": "sku_code",
+            "propertycn": "商品编码",
+            "datatype": "String",
+            "propertystatus": "active"
+          }
+        },
+        {
+          "properties": {
+            "propertyen": "sku_count",
+            "propertycn": "商品库存数量",
+            "datatype": "String",
+            "propertystatus": "active"
+          }
+        }
+      ]
+    }
+  ],
+  "action_type": [
+    {
+      "metadata": {
+        "name": "查询销售订单列表",
+        "condition": "",
+        "description": "用于查询已确定，未发送的所有订单清单，仅返回订单号"
+      },
+      "input_params": []
+    },
+    {
+      "metadata": {
+        "name": "查询销售订单详情",
+        "condition": "",
+        "description": "用于查询已确定，返回订单详情"
+      },
+      "input_params": [
+        {
+          "name": "order_number",
+          "description": "销售订单号",
+          "type": "String"
+        }
+      ]
+    },
+    {
+      "metadata": {
+        "name": "发送订单",
+        "condition": "检查订单商品数小于库存商品数，才能发送订单",
+        "description": "用于查询已确定，未发送的所有订单清单，仅返回订单号"
+      },
+      "input_params": [
+        {
+          "name": "order_number",
+          "description": "销售订单号",
+          "type": "String"
+        }
+      ]
+    },
+    {
+      "metadata": {
+        "name": "查询商品库存数量",
+        "condition": "",
+        "description": "用于查询库存中商品的数量"
+      },
+      "input_params": [
+        {
+          "name": "sku_code",
+          "description": "商品编码",
+          "type": "String"
+        }
+      ]
+    }
+  ]
+}
+

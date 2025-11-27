@@ -85,7 +85,15 @@ async def execute_instruction(request: UserRequest):
             details={
                 "objects": [obj.dict() for obj in result.get("objects", [])],
                 "actions": [action.dict() for action in result.get("actions", [])],
-                "execution_order": result.get("task_plan", {}).execution_order if result.get("task_plan") else [],
+                "execution_steps": [
+                    {
+                        "step_type": step.step_type,
+                        "name": step.name,
+                        "params": step.params,
+                        "depends_on": step.depends_on
+                    }
+                    for step in (result.get("task_plan", {}).execution_steps if result.get("task_plan") else [])
+                ],
                 "execution_results": {
                     k: {
                         "success": v.success,

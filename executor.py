@@ -1,6 +1,8 @@
 """执行器：执行object查询和action操作"""
-from typing import Dict, Any, Optional
-from models import ExecutionResult, IdentifiedObject, IdentifiedAction
+from typing import Dict, Any, Optional, List
+from langchain_core.tools import tool, Tool
+from langchain_core.prompts import ChatPromptTemplate
+from models import ExecutionResult, IdentifiedObject, IdentifiedAction, ConditionRequirements, ConditionEvaluation
 from semantic_loader import SemanticLoader
 from llm_service import LLMService
 
@@ -163,74 +165,84 @@ class Executor:
         Returns:
             检查结果
         """
+        if not condition:
+            return ExecutionResult(success=True, result=True, error=None)
+        
         # 使用LLM解析condition，识别其中涉及的object和action
-        prompt = f"""根据以下条件描述，识别需要查询的对象和执行的操作：
-条件：{condition}
-当前操作：{identified_action.action_name}
-当前操作参数：{identified_action.input_params}
-已执行上下文：{context}
+        semantic_context = self.semantic_loader.get_semantic_context()
+        
+        prompt = ChatPromptTemplate.from_messages([
+            ("system", """你是一个条件解析助手，能够根据条件描述识别需要查询的对象和执行的操作。
 
-请返回JSON格式，列出需要先执行的对象查询和操作：
-{{
-    "objects": [{{"object_name": "对象名", "query_conditions": {{}}}}],
-    "actions": [{{"action_name": "操作名", "input_params": {{}}}}]
-}}"""
+{semantic_context}
+
+请根据条件描述，识别需要先执行的对象查询和操作。"""),
+            ("human", """条件：{condition}
+当前操作：{action_name}
+当前操作参数：{action_params}
+已执行上下文：{context}""")
+        ])
         
-        # 这里简化处理，实际应该调用LLM
-        # 为了演示，我们直接解析常见的condition模式
-        condition_lower = condition.lower()
-        
-        # 检查是否涉及库存查询
-        if "库存" in condition or "商品数量" in condition:
-            # 需要查询订单详情和库存
-            order_number = identified_action.input_params.get("order_number")
-            if order_number:
-                # 查询订单详情
-                order_obj = IdentifiedObject(
-                    object_name="销售订单",
-                    query_conditions={"order_number": order_number}
-                )
-                order_result = self.query_object(order_obj)
-                if not order_result.success or not order_result.result:
+        chain = prompt | self.llm_service.llm.with_structured_output(ConditionRequirements)
+        try:
+            response = chain.invoke({
+                "semantic_context": semantic_context,
+                "condition": condition,
+                "action_name": identified_action.action_name,
+                "action_params": identified_action.input_params,
+                "context": context
+            })
+            
+            # 递归执行需要的对象查询和操作
+            for obj in response.objects:
+                obj_result = self.query_object(obj)
+                if not obj_result.success:
                     return ExecutionResult(
                         success=False,
                         result=None,
-                        error="无法查询到订单信息"
+                        error=f"条件检查失败：无法查询对象 {obj.object_name}: {obj_result.error}"
                     )
-                
-                order_data = order_result.result[0] if order_result.result else {}
-                sku_code = order_data.get("sku_code")
-                sku_quantity = order_data.get("sku_quantity", 0)
-                
-                # 查询库存
-                inventory_obj = IdentifiedObject(
-                    object_name="库存",
-                    query_conditions={"sku_code": sku_code}
-                )
-                inventory_result = self.query_object(inventory_obj)
-                if not inventory_result.success or not inventory_result.result:
+                context[obj.object_name] = obj_result.result
+            
+            for action in response.actions:
+                action_result = self.execute_action(action, context)
+                if not action_result.success:
                     return ExecutionResult(
                         success=False,
                         result=None,
-                        error="无法查询到库存信息"
+                        error=f"条件检查失败：无法执行操作 {action.action_name}: {action_result.error}"
                     )
-                
-                inventory_data = inventory_result.result[0] if inventory_result.result else {}
-                sku_count = inventory_data.get("sku_count", 0)
-                
-                # 检查条件：订单商品数小于库存商品数
-                if "小于" in condition or "<" in condition:
-                    if sku_quantity >= sku_count:
-                        return ExecutionResult(
-                            success=False,
-                            result=None,
-                            error=f"订单商品数量({sku_quantity})不小于库存数量({sku_count})"
-                        )
-                
-                return ExecutionResult(success=True, result=True, error=None)
-        
-        # 默认通过
-        return ExecutionResult(success=True, result=True, error=None)
+                context[action.action_name] = action_result.result
+            
+            # 使用LLM评估条件是否满足（使用结构化输出）
+            evaluation_prompt = ChatPromptTemplate.from_messages([
+                ("system", """你是一个条件评估助手，根据条件描述和上下文数据，判断条件是否满足。
+
+条件：{condition}
+上下文数据：{context}"""),
+                ("human", "请评估条件是否满足。")
+            ])
+            
+            eval_chain = evaluation_prompt | self.llm_service.llm.with_structured_output(ConditionEvaluation)
+            eval_response = eval_chain.invoke({
+                "condition": condition,
+                "context": context
+            })
+            
+            if not eval_response.satisfied:
+                return ExecutionResult(
+                    success=False,
+                    result=None,
+                    error=f"前置条件不满足: {eval_response.reason}"
+                )
+            
+            return ExecutionResult(success=True, result=True, error=None)
+        except Exception as e:
+            return ExecutionResult(
+                success=False,
+                result=None,
+                error=f"条件检查异常: {str(e)}"
+            )
     
     def _execute_action_mock(self, identified_action: IdentifiedAction,
                             action_type, context: Dict[str, Any]) -> Any:
@@ -279,4 +291,48 @@ class Executor:
         
         else:
             return f"Mock执行操作: {action_name}"
+    
+    def get_tools(self) -> List[Tool]:
+        """
+        获取所有action注册为tools
+        
+        Returns:
+            tools列表
+        """
+        tools = []
+        
+        for action_type in self.semantic_loader.get_action_types():
+            action_name = action_type.metadata.name
+            description = action_type.metadata.description
+            input_params = action_type.input_params
+            
+            # 构建工具参数schema
+            def create_tool_func(action_name_inner, action_type_inner):
+                def tool_func(**kwargs):
+                    identified_action = IdentifiedAction(
+                        action_name=action_name_inner,
+                        input_params=kwargs
+                    )
+                    result = self.execute_action(identified_action, {})
+                    if result.success:
+                        return result.result
+                    else:
+                        raise Exception(result.error)
+                return tool_func
+            
+            # 构建工具描述
+            tool_description = f"{description}"
+            if action_type.metadata.condition:
+                tool_description += f"\n前置条件: {action_type.metadata.condition}"
+            
+            # 创建工具
+            tool = Tool(
+                name=action_name,
+                description=tool_description,
+                func=create_tool_func(action_name, action_type),
+                args_schema=None  # 可以进一步优化，使用Pydantic模型
+            )
+            tools.append(tool)
+        
+        return tools
 

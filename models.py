@@ -75,3 +75,35 @@ class ExecutionResult(BaseModel):
     result: Any = Field(description="执行结果")
     error: Optional[str] = Field(default=None, description="错误信息")
 
+
+class IdentifiedObjectsAndActions(BaseModel):
+    """识别出的对象和操作（用于结构化输出）"""
+    objects: List[IdentifiedObject] = Field(description="对象列表")
+    actions: List[IdentifiedAction] = Field(description="操作列表")
+
+
+class ExecutionStep(BaseModel):
+    """执行步骤"""
+    step_type: str = Field(description="步骤类型：object或action")
+    name: str = Field(description="对象名称或操作名称")
+    params: Dict[str, Any] = Field(default_factory=dict, description="参数")
+    depends_on: List[int] = Field(default_factory=list, description="依赖的步骤索引")
+    tools: List[str] = Field(default_factory=list, description="该步骤可能用到的工具名称列表（仅action类型步骤需要）")
+
+
+class TaskPlanStructured(BaseModel):
+    """任务计划（结构化）"""
+    execution_steps: List[ExecutionStep] = Field(description="执行步骤列表")
+
+
+class ConditionRequirements(BaseModel):
+    """前置条件需求（用于结构化输出）"""
+    objects: List[IdentifiedObject] = Field(description="需要查询的对象列表")
+    actions: List[IdentifiedAction] = Field(description="需要执行的操作列表")
+
+
+class ConditionEvaluation(BaseModel):
+    """条件评估结果（用于结构化输出）"""
+    satisfied: bool = Field(description="条件是否满足")
+    reason: str = Field(description="原因说明")
+

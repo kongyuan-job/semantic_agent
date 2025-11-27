@@ -1,9 +1,8 @@
 """LLM服务：用于识别object/action和规划任务"""
-import json
 from typing import List
 from langchain_openai import ChatOpenAI
 from langchain_core.prompts import ChatPromptTemplate
-from models import IdentifiedObject, IdentifiedAction, TaskPlan
+from models import IdentifiedObject, IdentifiedAction, TaskPlan, IdentifiedObjectsAndActions, TaskPlanStructured, ExecutionStep
 from semantic_loader import SemanticLoader
 
 
@@ -37,56 +36,20 @@ class LLMService:
 
 {semantic_context}
 
-请根据用户指令，识别出涉及的object列表和action列表。
-返回JSON格式：
-{{
-    "objects": [
-        {{
-            "object_name": "对象名称",
-            "query_conditions": {{"属性名": "属性值"}}
-        }}
-    ],
-    "actions": [
-        {{
-            "action_name": "操作名称",
-            "input_params": {{"参数名": "参数值"}}
-        }}
-    ]
-}}"""),
+请根据用户指令，识别出涉及的object列表和action列表。"""),
             ("human", "用户指令：{user_input}")
         ])
         
-        chain = prompt | self.llm
+        chain = prompt | self.llm.with_structured_output(IdentifiedObjectsAndActions)
         response = chain.invoke({
             "semantic_context": self.semantic_context,
             "user_input": user_input
         })
         
-        # 解析LLM响应
-        content = response.content
-        # 尝试提取JSON
-        try:
-            # 如果响应包含代码块，提取JSON部分
-            if "```json" in content:
-                json_str = content.split("```json")[1].split("```")[0].strip()
-            elif "```" in content:
-                json_str = content.split("```")[1].split("```")[0].strip()
-            else:
-                json_str = content.strip()
-            
-            data = json.loads(json_str)
-            
-            objects = [IdentifiedObject(**obj) for obj in data.get("objects", [])]
-            actions = [IdentifiedAction(**action) for action in data.get("actions", [])]
-            
-            return objects, actions
-        except Exception as e:
-            print(f"解析LLM响应失败: {e}")
-            print(f"响应内容: {content}")
-            return [], []
+        return response.objects, response.actions
     
     def plan_tasks(self, user_input: str, objects: List[IdentifiedObject], 
-                   actions: List[IdentifiedAction]) -> TaskPlan:
+                   actions: List[IdentifiedAction]) -> TaskPlanStructured:
         """
         规划任务执行顺序
         
@@ -96,37 +59,8 @@ class LLMService:
             actions: 识别出的操作列表
             
         Returns:
-            任务计划
+            任务计划（结构化）
         """
-        prompt = ChatPromptTemplate.from_messages([
-            ("system", """你是一个任务规划助手，需要根据用户指令和识别出的对象、操作，规划一个合理的执行顺序。
-
-{semantic_context}
-
-执行规则：
-1. 先查询对象，再执行操作
-2. 如果操作有前置条件，需要先满足前置条件
-3. 前置条件中如果涉及其他对象或操作，需要先执行这些对象查询或操作
-
-请规划执行顺序，返回JSON格式：
-{{
-    "execution_order": ["object:销售订单", "action:查询销售订单详情", "action:发送订单"]
-}}
-
-执行顺序中的标识格式：
-- 对象：object:对象名称
-- 操作：action:操作名称"""),
-            ("human", """用户指令：{user_input}
-
-识别出的对象：
-{objects_info}
-
-识别出的操作：
-{actions_info}
-
-请规划执行顺序。""")
-        ])
-        
         # 构建对象和操作信息字符串
         objects_info = "\n".join([
             f"- {obj.object_name}: 查询条件 {obj.query_conditions}"
@@ -137,7 +71,38 @@ class LLMService:
             for action in actions
         ])
         
-        chain = prompt | self.llm
+        prompt = ChatPromptTemplate.from_messages([
+            ("system", """你是一个任务规划助手，需要根据用户指令和识别出的对象、操作，规划一个合理的执行顺序。
+
+{semantic_context}
+
+执行规则：
+1. 先查询对象，再执行操作
+2. 如果操作有前置条件，需要先满足前置条件
+3. 前置条件中如果涉及其他对象或操作，需要先执行这些对象查询或操作
+4. 步骤类型只有两种：object（查询对象）、action（执行操作）
+5. 如果步骤依赖前面步骤的结果，需要在depends_on中指定步骤索引（从0开始）
+6. 对于action类型的步骤，name应该是操作名称，params应该包含input_params
+7. 对于object类型的步骤，name应该是对象名称，params应该包含query_conditions
+8. 对于action类型的步骤，如果执行时需要调用工具，可以在tools字段中列出工具名称列表
+9. 可用的工具包括：查询销售订单列表、查询销售订单详情、发送订单、查询商品库存数量等"""),
+            ("human", """用户指令：{user_input}
+
+识别出的对象：
+{objects_info}
+
+识别出的操作：
+{actions_info}
+
+请规划执行顺序，返回执行步骤列表。每个步骤应该包含：
+- step_type: "object" 或 "action"
+- name: 对象名称或操作名称
+- params: 参数字典
+- depends_on: 依赖的步骤索引列表（如果有依赖）
+- tools: 该步骤可能用到的工具名称列表（仅action类型步骤需要，如果不需要工具可以为空列表）""")
+        ])
+        
+        chain = prompt | self.llm.with_structured_output(TaskPlanStructured)
         response = chain.invoke({
             "semantic_context": self.semantic_context,
             "user_input": user_input,
@@ -145,37 +110,5 @@ class LLMService:
             "actions_info": actions_info
         })
         
-        # 解析响应
-        content = response.content
-        try:
-            if "```json" in content:
-                json_str = content.split("```json")[1].split("```")[0].strip()
-            elif "```" in content:
-                json_str = content.split("```")[1].split("```")[0].strip()
-            else:
-                json_str = content.strip()
-            
-            data = json.loads(json_str)
-            execution_order = data.get("execution_order", [])
-            
-            return TaskPlan(
-                objects=objects,
-                actions=actions,
-                execution_order=execution_order
-            )
-        except Exception as e:
-            print(f"解析任务计划失败: {e}")
-            print(f"响应内容: {content}")
-            # 返回默认计划
-            execution_order = []
-            for obj in objects:
-                execution_order.append(f"object:{obj.object_name}")
-            for action in actions:
-                execution_order.append(f"action:{action.action_name}")
-            
-            return TaskPlan(
-                objects=objects,
-                actions=actions,
-                execution_order=execution_order
-            )
+        return response
 
